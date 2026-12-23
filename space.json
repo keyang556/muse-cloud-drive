@@ -1,0 +1,8 @@
+{
+  "description": "A personal cloud drive web app for uploading, organizing into folders, searching, previewing, downloading and deleting files, showing disk capacity and sync status.",
+  "entry": "client/dist/index.html",
+  "name": "雲端硬碟",
+  "platformVersion": 33,
+  "runtime": "typescript",
+  "slug": "yun-duan-ying-die"
+}

@@ -1,0 +1,9 @@
+node_modules/
+*.db
+*.db-shm
+*.db-wal
+blobs/
+audits/
+.space-build/
+*.muse-github-snapshot-sync.json
+*.muse-github-snapshot-sync.json.tmp-*

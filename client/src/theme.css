@@ -1,0 +1,120 @@
+@import "tailwindcss";
+@import "tailwindcss-safe-area";
+
+@theme {
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 16px;
+  --text-base--line-height: 24px;
+  --text-lg: 18px;
+  --text-lg--line-height: 28px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+}
+
+:root {
+  color-scheme: light dark;
+  --bg: #f4f7fa;
+  --surface: #ffffff;
+  --surface-alt: #e8eff6;
+  --text: #16222e;
+  --dim: #3d4f63;
+  --border: #8aa0b4;
+  --accent: #0b4ea2;
+  --accent-hover: #083c7d;
+  --on-accent: #ffffff;
+  --danger: #a11212;
+  --on-danger: #ffffff;
+  --danger-surface: #fbeeee;
+  --warning-text: #7a4d00;
+  --warning-surface: #fdf3dd;
+  --focus: #0b4ea2;
+  --radius: 10px;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface-alt);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d141c;
+    --surface: #16222e;
+    --surface-alt: #1e2f40;
+    --text: #f2f6fa;
+    --dim: #b9c9d8;
+    --border: #6d87a0;
+    --accent: #7db3ec;
+    --accent-hover: #a5c9f2;
+    --on-accent: #0a1c30;
+    --danger: #ff9d9d;
+    --on-danger: #2a0a0a;
+    --danger-surface: #3a1a1a;
+    --warning-text: #ffd98a;
+    --warning-surface: #38300f;
+    --focus: #a5c9f2;
+  }
+}
+
+body {
+  font-family:
+    system-ui, "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif;
+}
+
+/* WCAG 2.4.7 focus visible + 2.4.11 focus not obscured */
+:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+main :is(button, a, input, select, [tabindex]) {
+  scroll-margin-top: 96px;
+  scroll-margin-bottom: 96px;
+}
+
+/* Skip link: visible on focus */
+.skip-link {
+  position: absolute;
+  left: 1rem;
+  top: -100px;
+  z-index: 50;
+  background: var(--accent);
+  color: var(--on-accent);
+  padding: 0.75rem 1rem;
+  border-radius: 0 0 var(--radius) var(--radius);
+  font-weight: 600;
+}
+.skip-link:focus {
+  top: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Phone tap targets: at least 44px tall (WCAG 2.5.8 exceeds the 24px floor). */
+@layer base {
+  button,
+  [role="button"],
+  select,
+  summary,
+  input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2.75rem;
+  }
+}
+
+dialog::backdrop {
+  background: rgb(10 20 30 / 0.55);
+}
