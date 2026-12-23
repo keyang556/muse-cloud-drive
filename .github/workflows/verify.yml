@@ -1,0 +1,58 @@
+name: verify
+
+# Runs on every push (including the automated source sync from the Muse
+# Space) and on pull requests. The app depends on the Muse runtime SDK,
+# so CI cannot build it; instead it guards the promises this repo makes:
+# no secrets or personal data in the snapshot, and the encryption code
+# paths are present.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Scan for secrets and personal data
+        run: |
+          set -e
+          if grep -rInE '(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]*PRIVATE KEY-----)' \
+              --exclude-dir=.git --exclude=verify.yml .; then
+            echo "::error::Possible secret found in snapshot"
+            exit 1
+          fi
+          if grep -rInE '[A-Za-z0-9._%+-]+@(gmail|yahoo|hotmail|outlook)\.com' \
+              --exclude-dir=.git --exclude=verify.yml .; then
+            echo "::error::Possible personal email found in snapshot"
+            exit 1
+          fi
+          echo "No secrets or personal emails found."
+
+      - name: Check encryption code paths exist
+        run: |
+          set -e
+          grep -q "AES-GCM" client/src/App.tsx
+          grep -q "PBKDF2" client/src/App.tsx
+          grep -q "createShare" server/src/actions.ts
+          grep -q "tokenHash" server/src/schema.ts
+          test -f LICENSE
+          grep -q "GNU GENERAL PUBLIC LICENSE" LICENSE
+          echo "Encryption paths and GPL-2.0 license present."
+
+      - name: Syntax-check TypeScript sources
+        run: |
+          npx --yes typescript@5.6.3 --version
+          # Transpile-only check: full typecheck needs the Muse SDK types.
+          for f in client/src/App.tsx client/src/api.ts client/src/main.tsx \
+                   server/src/actions.ts server/src/schema.ts; do
+            npx --yes esbuild "$f" --loader:.tsx=tsx --loader:.ts=ts \
+              --outfile=/dev/null
+          done
+          echo "All sources transpile cleanly."
