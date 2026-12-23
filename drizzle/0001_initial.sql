@@ -1,11 +1,22 @@
-CREATE TABLE entries (
+CREATE TABLE shares (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  text TEXT NOT NULL,
-  created_at INTEGER NOT NULL
+  token_hash TEXT NOT NULL UNIQUE,
+  ciphertext_base64 TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  has_password INTEGER NOT NULL DEFAULT 0,
+  manage_proof_hash TEXT,
+  max_downloads INTEGER NOT NULL,
+  download_count INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE entry_details (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  entry_id INTEGER NOT NULL,
-  text TEXT NOT NULL
+CREATE INDEX shares_expires_idx ON shares (expires_at);
+--> statement-breakpoint
+CREATE TABLE host_state (
+  id INTEGER PRIMARY KEY,
+  disk_total_bytes INTEGER,
+  disk_used_bytes INTEGER,
+  disk_free_bytes INTEGER,
+  disk_reported_at INTEGER
 );

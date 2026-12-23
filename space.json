@@ -1,7 +1,7 @@
 {
-  "description": "A personal cloud drive web app for uploading, organizing into folders, searching, previewing, downloading and deleting files, showing disk capacity and sync status.",
+  "description": "Guest end-to-end-encrypted file sharing (Firefox Send style): browser-side AES-256-GCM, optional password, expiry and download limits, share-pool and host disk usage shown to guests. No owner drive.",
   "entry": "client/dist/index.html",
-  "name": "雲端硬碟",
+  "name": "加密檔案分享",
   "platformVersion": 33,
   "runtime": "typescript",
   "slug": "yun-duan-ying-die"

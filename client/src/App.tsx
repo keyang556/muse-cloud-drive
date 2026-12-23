@@ -2,46 +2,18 @@ import {
   useEffect,
   useRef,
   useState,
-  type ChangeEvent,
-  type DragEvent,
   type FormEvent,
-  type ReactNode,
 } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { bytesToBase64, fileToBase64, setFailureNoticeText } from "@hatch/space-sdk/client";
-import { PdfViewer } from "@hatch/space-sdk/pdf";
-import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
-import {
-  File as FileIcon,
-  FileArchive,
-  FileAudio,
-  FileImage,
-  FileSpreadsheet,
-  FileText,
-  FileVideo,
-  Folder,
-  FolderPlus,
-  RefreshCw,
-  Search,
-  Trash2,
-  Upload,
-} from "lucide-react";
-import type { Actions } from "../../server/src/actions";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { bytesToBase64, setFailureNoticeText } from "@hatch/space-sdk/client";
 import { api, type ApiResponse } from "./api";
 
 setFailureNoticeText(() => "操作失敗，請再試一次。");
 
-const FIELDS = actionFields<typeof Actions>();
-
-type Drive = ApiResponse<typeof api, "listDrive">;
-type DriveItem = Drive["items"][number];
-type View = "files" | "recent" | "trash";
-type Sort = "name" | "date" | "size";
-
 const MAX_FILE_BYTES = 25_000_000;
 
 // Decimal units (GB = 10^9 bytes) everywhere, matching the disk figures
-// reported by the external sync job; never mix GB with GiB.
+// reported by the scheduled job; never mix GB with GiB.
 function formatBytes(bytes: number): string {
   if (bytes === 0) return "0 B";
   const units = ["B", "KB", "MB", "GB", "TB"];
@@ -61,58 +33,12 @@ function formatDate(iso: string): string {
   }).format(new Date(iso));
 }
 
-function kindLabel(item: DriveItem): string {
-  if (item.kind === "folder") return "資料夾";
-  const mime = item.mimeType ?? "";
-  if (mime.startsWith("image/")) return "圖片";
-  if (mime === "application/pdf") return "PDF 文件";
-  if (mime.startsWith("audio/")) return "音訊";
-  if (mime.startsWith("video/")) return "影片";
-  if (mime.startsWith("text/")) return "文字檔";
-  if (mime.includes("spreadsheet") || mime.includes("excel")) return "試算表";
-  if (mime.includes("zip") || mime.includes("archive") || mime.includes("compressed"))
-    return "壓縮檔";
-  if (mime.includes("word") || mime.includes("document")) return "文件";
-  return "檔案";
-}
-
-function ItemIcon({ item }: { item: DriveItem }) {
-  const cls = "h-7 w-7 shrink-0 text-[var(--accent)]";
-  const mime = item.mimeType ?? "";
-  if (item.kind === "folder") return <Folder className={cls} aria-hidden="true" />;
-  if (mime.startsWith("image/")) return <FileImage className={cls} aria-hidden="true" />;
-  if (mime.startsWith("audio/")) return <FileAudio className={cls} aria-hidden="true" />;
-  if (mime.startsWith("video/")) return <FileVideo className={cls} aria-hidden="true" />;
-  if (mime.includes("spreadsheet") || mime.includes("excel"))
-    return <FileSpreadsheet className={cls} aria-hidden="true" />;
-  if (mime.includes("zip") || mime.includes("archive") || mime.includes("compressed"))
-    return <FileArchive className={cls} aria-hidden="true" />;
-  if (mime.startsWith("text/") || mime === "application/pdf" || mime.includes("document"))
-    return <FileText className={cls} aria-hidden="true" />;
-  return <FileIcon className={cls} aria-hidden="true" />;
-}
-
 const btnBase =
   "inline-flex min-h-11 items-center justify-center gap-2 rounded-[var(--radius)] px-4 py-2 text-base font-medium";
 const btnPrimary = `${btnBase} bg-[var(--accent)] text-[var(--on-accent)] hover:bg-[var(--accent-hover)] disabled:opacity-60`;
 const btnSecondary = `${btnBase} border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] hover:bg-[var(--surface-alt)] disabled:opacity-60`;
-const btnSmall =
-  "inline-flex min-h-11 items-center justify-center rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-sm font-medium text-[var(--text)] hover:bg-[var(--surface-alt)] disabled:opacity-60";
 const inputCls =
   "min-h-11 w-full rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-base text-[var(--text)]";
-
-type DialogState =
-  | { type: "createFolder" }
-  | { type: "rename"; item: DriveItem }
-  | { type: "move"; item: DriveItem }
-  | { type: "confirmTrash"; item: DriveItem }
-  | { type: "confirmDelete"; item: DriveItem }
-  | { type: "confirmEmptyTrash" }
-  | { type: "preview"; item: DriveItem }
-  | { type: "download"; item: DriveItem }
-  | null;
-
-type UploadEntry = { name: string; state: "uploading" | "done" | "failed"; note?: string };
 
 function parseShareHash(): { token: string; params: URLSearchParams } | null {
   const hash = window.location.hash;
@@ -127,1338 +53,116 @@ function parseShareHash(): { token: string; params: URLSearchParams } | null {
 export function App() {
   const [shareLink] = useState(parseShareHash);
   if (shareLink) return <ShareDownloadPage token={shareLink.token} params={shareLink.params} />;
-  return <DriveApp />;
+  return <GuestHome />;
 }
 
-function DriveApp() {
+function GuestHome() {
   const queryClient = useQueryClient();
-  const [showGuestUpload, setShowGuestUpload] = useState(false);
-  const [view, setView] = useState<View>("files");
-  const [folderId, setFolderId] = useState<number | null>(null);
-  const [searchInput, setSearchInput] = useState("");
-  const [search, setSearch] = useState("");
-  const [sort, setSort] = useState<Sort>("name");
-  const [dialog, setDialog] = useState<DialogState>(null);
-  const [statusMsg, setStatusMsg] = useState("");
-  const [errorMsg, setErrorMsg] = useState("");
-  const [uploads, setUploads] = useState<UploadEntry[]>([]);
-  const [dragOver, setDragOver] = useState(false);
-
-  const headingRef = useRef<HTMLHeadingElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const invokerRef = useRef<HTMLElement | null>(null);
-  const firstRender = useRef(true);
-
-  const drive = useQuery({
-    queryKey: ["drive", view, folderId, search, sort],
-    queryFn: () => api.listDrive({ view, folderId, search, sort }),
-  });
-  const invalidate = () => queryClient.invalidateQueries({ queryKey: ["drive"] });
-
-  const announce = (msg: string) => {
-    setErrorMsg("");
-    setStatusMsg("");
-    // Re-set on next frame so repeated identical messages are re-announced.
-    requestAnimationFrame(() => setStatusMsg(msg));
-  };
-  const fail = (msg: string) => {
-    setStatusMsg("");
-    setErrorMsg("");
-    requestAnimationFrame(() => setErrorMsg(msg));
-  };
-  const errorText = (e: unknown, fallback: string) =>
-    e instanceof Error && e.message ? e.message : fallback;
-
-  // Move focus to the page heading when the view or folder changes,
-  // so keyboard and screen-reader users land at the top of the new content.
-  useEffect(() => {
-    if (firstRender.current) {
-      firstRender.current = false;
-      return;
-    }
-    headingRef.current?.focus();
-  }, [view, folderId, search]);
-
-  const openDialog = (next: DialogState, invoker: HTMLElement | null) => {
-    invokerRef.current = invoker;
-    setDialog(next);
-  };
-  const closeDialog = () => {
-    setDialog(null);
-    invokerRef.current?.focus();
-  };
-
-  const uploadMutation = useMutation({
-    mutationFn: (args: {
-      parentId: number | null;
-      name: string;
-      mimeType: string;
-      dataBase64: string;
-    }) => api.uploadFile(args),
-    onError: () => {},
-    onSettled: invalidate,
-  });
-
-  async function handleFiles(files: FileList | File[]) {
-    const list = Array.from(files);
-    if (list.length === 0) return;
-    const parentId = view === "files" && !search ? folderId : null;
-    setUploads(list.map((f) => ({ name: f.name, state: "uploading" as const })));
-    announce(`開始上傳 ${list.length} 個檔案。`);
-    let done = 0;
-    const failures: string[] = [];
-    for (let i = 0; i < list.length; i += 1) {
-      const file = list[i];
-      if (!file) continue;
-      try {
-        if (file.size > MAX_FILE_BYTES) {
-          throw new Error(`「${file.name}」超過單檔 25 MB 上限，沒有上傳。`);
-        }
-        const { dataBase64, mimeType } = await fileToBase64(file);
-        const result = await uploadMutation.mutateAsync({
-          parentId,
-          name: file.name,
-          mimeType: file.type || mimeType,
-          dataBase64,
-        });
-        done += 1;
-        setUploads((prev) =>
-          prev.map((u, idx) =>
-            idx === i ? { name: result.name, state: "done" as const } : u,
-          ),
-        );
-      } catch (e) {
-        const note = errorText(e, `「${file.name}」上傳失敗，請再試一次。`);
-        failures.push(note);
-        setUploads((prev) =>
-          prev.map((u, idx) => (idx === i ? { ...u, state: "failed" as const, note } : u)),
-        );
-      }
-    }
-    if (failures.length === 0) {
-      announce(`上傳完成：${done} 個檔案已存入雲端硬碟。`);
-    } else if (done > 0) {
-      fail(`上傳完成 ${done} 個，失敗 ${failures.length} 個。${failures.join(" ")}`);
-    } else {
-      fail(failures.join(" "));
-    }
-  }
-
-  const onFileInput = (e: ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files) void handleFiles(e.target.files);
-    e.target.value = "";
-  };
-  const onDrop = (e: DragEvent) => {
-    e.preventDefault();
-    setDragOver(false);
-    void handleFiles(e.dataTransfer.files);
-  };
-
-  const syncMutation = useMutation({
-    mutationFn: () => api.refreshSync({}),
-    onSuccess: ({ sync }) => {
-      if (sync.status === "ok") announce("同步檢查完成：所有檔案都在，狀態正常。");
-      else if (sync.status === "missing")
-        fail(`同步檢查發現 ${sync.missingCount} 個檔案的內容遺失，請查看檔案清單。`);
-      else fail("同步檢查失敗，請稍後再試。");
-    },
-    onError: (e) => fail(errorText(e, "同步檢查失敗，請稍後再試。")),
-    onSettled: invalidate,
-  });
-
-  const externalSyncMutation = useMutation({
-    mutationFn: () => api.requestExternalSync({}),
-    onSuccess: ({ started }) => {
-      if (started)
-        announce(
-          "已開始同步到雲端電腦的 my-drive 資料夾。同步不是即時的，完成後這裡的最後同步時間和磁碟容量會更新。",
-        );
-      else fail("同步沒有開始，請稍後再試。檔案仍安全存在雲端硬碟裡。");
-    },
-    onError: (e) => fail(errorText(e, "同步沒有開始，請稍後再試。")),
-  });
-
-  const restoreMutation = useMutation({
-    mutationFn: (item: DriveItem) => api.restoreItem({ id: item.id }),
-    onSuccess: (result) =>
-      announce(
-        result.restoredToRoot
-          ? `已還原「${result.name}」到我的雲端硬碟。`
-          : `已還原「${result.name}」。`,
-      ),
-    onError: (e) => fail(errorText(e, "還原失敗，請再試一次。")),
-    onSettled: invalidate,
-  });
-
-  const data = drive.data;
-
-  // Files uploaded before external sync existed have no exportable content
-  // copy; re-read their bytes here (owner browser can fetch the blob URL)
-  // and backfill so the hourly sync can export them.
-  const backfillAttempted = useRef<Set<number>>(new Set());
-  useEffect(() => {
-    if (!data?.authorized) return;
-    const targets = data.backfillTargets.filter(
-      (i) => !backfillAttempted.current.has(i.id),
-    );
-    if (targets.length === 0) return;
-    for (const t of targets) backfillAttempted.current.add(t.id);
-    void (async () => {
-      let done = 0;
-      for (const item of targets) {
-        try {
-          const res = await fetch(item.downloadUrl);
-          if (!res.ok) continue;
-          const blob = await res.blob();
-          const { dataBase64 } = await fileToBase64(blob);
-          await api.backfillContent({ id: item.id, dataBase64 });
-          done += 1;
-        } catch {
-          // Leave it; export will explain a re-upload is needed.
-        }
-      }
-      if (done > 0) {
-        announce(`已補齊 ${done} 個舊檔案的同步內容，下一次同步會把它們寫到 my-drive。`);
-        void invalidate();
-      }
-    })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data]);
-
-  const stats = data?.stats;
-  const sync = data?.sync;
-  const usedPercent =
-    stats && stats.quotaBytes > 0
-      ? Math.min(100, Math.round((stats.usedBytes / stats.quotaBytes) * 100))
-      : 0;
-
-  const currentFolderName =
-    data && data.breadcrumb.length > 1
-      ? (data.breadcrumb[data.breadcrumb.length - 1]?.name ?? "我的雲端硬碟")
-      : "我的雲端硬碟";
-  const pageTitle = search
-    ? `搜尋「${search}」的結果`
-    : view === "trash"
-      ? "垃圾桶"
-      : view === "recent"
-        ? "最近的檔案"
-        : currentFolderName;
-
-  const goView = (next: View) => {
-    setSearch("");
-    setSearchInput("");
-    if (next === "files") setFolderId(null);
-    setView(next);
-  };
-  const openFolder = (id: number | null) => {
-    setSearch("");
-    setSearchInput("");
-    setView("files");
-    setFolderId(id);
-  };
-  const submitSearch = (e: FormEvent) => {
-    e.preventDefault();
-    setSearch(searchInput.trim());
-  };
-
-  const syncText = !sync
-    ? ""
-    : sync.status === "never"
-      ? "尚未檢查同步狀態。每小時會自動檢查一次，也可以現在手動檢查。"
-      : sync.status === "ok"
-        ? `已同步。最後檢查：${sync.lastCheckedAt ? formatDate(sync.lastCheckedAt) : ""}，所有檔案都在。`
-        : sync.status === "missing"
-          ? `注意：最後檢查 ${sync.lastCheckedAt ? formatDate(sync.lastCheckedAt) : ""} 發現 ${sync.missingCount} 個檔案內容遺失。`
-          : `最後檢查 ${sync.lastCheckedAt ? formatDate(sync.lastCheckedAt) : ""} 失敗，請再檢查一次。`;
-
-  if (data && !data.authorized) {
-    return (
-      <div className="h-dvh-safe overflow-y-auto bg-[var(--bg)] text-[var(--text)]">
-        <a href="#main" className="skip-link">
-          跳至主要內容
-        </a>
-        <main id="main" className="mx-auto w-full max-w-4xl px-4 pt-safe pb-40">
-          <h1 className="pt-6 text-2xl font-bold">加密檔案分享</h1>
-          <p className="mt-4">
-            免登入上傳檔案，產生分享連結給收件者下載。檔案在你的瀏覽器裡先加密才上傳，
-            伺服器只存密文，看不到檔名和內容；解密金鑰只放在分享連結裡，不會送到伺服器。
-            你也看不到其他人的檔案。分享空間總量 10 GB，檔案到期自動刪除。
-          </p>
-          <GuestUpload />
-          <SourceCodeFooter />
-        </main>
-      </div>
-    );
-  }
-
-  if (showGuestUpload) {
-    return (
-      <div className="h-dvh-safe overflow-y-auto bg-[var(--bg)] text-[var(--text)]">
-        <a href="#main" className="skip-link">
-          跳至主要內容
-        </a>
-        <main id="main" className="mx-auto w-full max-w-4xl px-4 pt-safe pb-40">
-          <h1 className="pt-6 text-2xl font-bold">加密檔案分享</h1>
-          <p className="mt-4">
-            上傳檔案產生分享連結，收件者免登入即可下載。檔案在瀏覽器端加密，
-            伺服器只存密文；訪客檔案與你的雲端硬碟分開存放，你在這裡也看不到訪客檔案清單。
-          </p>
-          <GuestUpload />
-          <button
-            type="button"
-            className={`${btnSecondary} mt-6`}
-            onClick={() => setShowGuestUpload(false)}
-          >
-            回到我的雲端硬碟
-          </button>
-          <SourceCodeFooter />
-        </main>
-      </div>
-    );
-  }
-
   return (
     <div className="h-dvh-safe overflow-y-auto bg-[var(--bg)] text-[var(--text)]">
       <a href="#main" className="skip-link">
         跳至主要內容
       </a>
-      <div className="mx-auto w-full max-w-4xl px-4 pb-24">
-        <header className="pt-safe">
-          <nav aria-label="主要檢視" className="flex flex-wrap gap-2 py-4">
-            {(
-              [
-                ["files", "我的檔案"],
-                ["recent", "最近的檔案"],
-                ["trash", `垃圾桶${stats && stats.trashCount > 0 ? `（${stats.trashCount}）` : ""}`],
-              ] as [View, string][]
-            ).map(([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                aria-current={view === value && !search ? "page" : undefined}
-                onClick={() => goView(value)}
-                className={
-                  view === value && !search
-                    ? btnPrimary
-                    : btnSecondary
-                }
-              >
-                {label}
-              </button>
-            ))}
-            <button
-              type="button"
-              className={btnSecondary}
-              onClick={() => setShowGuestUpload(true)}
-            >
-              加密分享上傳
-            </button>
-          </nav>
-
-          <form role="search" onSubmit={submitSearch} className="flex flex-wrap items-end gap-2">
-            <div className="min-w-56 flex-1">
-              <label htmlFor="drive-search" className="mb-1 block font-medium">
-                搜尋檔案或資料夾
-              </label>
-              <input
-                id="drive-search"
-                {...FIELDS.listDrive.search}
-                type="search"
-                value={searchInput}
-                onChange={(e) => setSearchInput(e.target.value)}
-                placeholder="輸入名稱關鍵字"
-                className={inputCls}
-              />
-            </div>
-            <button type="submit" className={btnPrimary}>
-              <Search className="h-5 w-5" aria-hidden="true" />
-              搜尋
-            </button>
-            {search && (
-              <button
-                type="button"
-                className={btnSecondary}
-                onClick={() => {
-                  setSearch("");
-                  setSearchInput("");
-                }}
-              >
-                清除搜尋
-              </button>
-            )}
-          </form>
-        </header>
-
-        <main id="main" className="pb-10">
-          <h1
-            ref={headingRef}
-            tabIndex={-1}
-            className="pt-6 text-2xl font-bold break-words"
-          >
-            {pageTitle}
-          </h1>
-          <p className="mt-3 rounded-[var(--radius)] border border-[var(--warning-text)] bg-[var(--warning-surface)] px-4 py-3 font-medium">
-            提醒：這個雲端硬碟僅供暫存，重要檔案須另外備份，不要只放在這裡。
-          </p>
-
-          {/* Live regions: every dynamic result is announced. */}
-          <div role="status" aria-live="polite" className="sr-only">
-            {statusMsg}
-          </div>
-          {errorMsg && (
-            <p
-              role="alert"
-              className="mt-4 rounded-[var(--radius)] border border-[var(--danger)] bg-[var(--danger-surface)] px-4 py-3"
-            >
-              {errorMsg}
-            </p>
-          )}
-          {statusMsg && (
-            <p aria-hidden="true" className="mt-4 text-[var(--dim)]">
-              {statusMsg}
-            </p>
-          )}
-
-          <section aria-labelledby="storage-heading" className="mt-6">
-            <h2 id="storage-heading" className="text-lg font-semibold">
-              儲存空間與同步狀態
-            </h2>
-            {drive.isPending ? (
-              <p className="mt-2">載入中，請稍候。</p>
-            ) : drive.isError ? (
-              <div className="mt-2">
-                <p role="alert">載入失敗，請檢查連線後再試。</p>
-                <button type="button" className={`${btnSecondary} mt-2`} onClick={() => drive.refetch()}>
-                  重新載入
-                </button>
-              </div>
-            ) : stats && sync ? (
-              <div className="mt-2 space-y-2">
-                <div
-                  role="progressbar"
-                  aria-label="儲存空間使用量"
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                  aria-valuenow={usedPercent}
-                  aria-valuetext={`已使用 ${formatBytes(stats.usedBytes)}，共 ${formatBytes(stats.quotaBytes)}，使用率 ${usedPercent}%`}
-                  className="h-4 w-full overflow-hidden rounded-full border border-[var(--border)] bg-[var(--surface)]"
-                >
-                  <div
-                    className="h-full bg-[var(--accent)]"
-                    style={{ width: `${usedPercent}%` }}
-                  />
-                </div>
-                <p>
-                  雲端硬碟配額：已使用 {formatBytes(stats.usedBytes)} /{" "}
-                  {formatBytes(stats.quotaBytes)}（{usedPercent}%），共 {stats.fileCount}{" "}
-                  個檔案、{stats.folderCount} 個資料夾。單一檔案上限{" "}
-                  {formatBytes(stats.maxFileBytes)}。
-                </p>
-                {data.disk.totalBytes != null &&
-                data.disk.usedBytes != null &&
-                data.disk.freeBytes != null ? (
-                  <p>
-                    雲端電腦磁碟：總容量 {formatBytes(data.disk.totalBytes)}，已使用{" "}
-                    {formatBytes(data.disk.usedBytes)}，剩餘{" "}
-                    {formatBytes(data.disk.freeBytes)}
-                    {data.disk.reportedAt
-                      ? `（${formatDate(data.disk.reportedAt)} 實際查詢）`
-                      : ""}
-                    。
-                  </p>
-                ) : (
-                  <p>
-                    雲端電腦磁碟容量尚未取得；下一次同步完成後，這裡會顯示實際查詢的總容量、已使用與剩餘空間。
-                  </p>
-                )}
-                <p>
-                  檔案會單向同步成雲端電腦 my-drive 資料夾裡的真實檔案，每小時自動同步一次，不是即時同步。
-                  {data.disk.lastExternalSyncAt
-                    ? `最後同步時間：${formatDate(data.disk.lastExternalSyncAt)}。`
-                    : "尚未完成第一次同步。"}
-                  在這裡刪除的檔案，同步時會移到 my-drive 的 .trash，不會直接永久刪除。
-                </p>
-                <p className={sync.status === "missing" || sync.status === "error" ? "font-medium text-[var(--warning-text)]" : undefined}>
-                  {syncText}
-                </p>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    className={btnPrimary}
-                    disabled={externalSyncMutation.isPending}
-                    onClick={() => externalSyncMutation.mutate()}
-                  >
-                    <RefreshCw className="h-5 w-5" aria-hidden="true" />
-                    {externalSyncMutation.isPending ? "正在開始同步" : "立即同步到 my-drive"}
-                  </button>
-                  <button
-                    type="button"
-                    className={btnSecondary}
-                    disabled={syncMutation.isPending}
-                    onClick={() => syncMutation.mutate()}
-                  >
-                    {syncMutation.isPending ? "檢查中，請稍候" : "檢查檔案完整性"}
-                  </button>
-                </div>
-              </div>
-            ) : null}
-          </section>
-
-          {view !== "trash" && (
-            <section aria-labelledby="actions-heading" className="mt-8">
-              <h2 id="actions-heading" className="text-lg font-semibold">
-                新增內容
-              </h2>
-              <div
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setDragOver(true);
-                }}
-                onDragLeave={() => setDragOver(false)}
-                onDrop={onDrop}
-                className={`mt-2 rounded-[var(--radius)] border-2 border-dashed p-4 ${
-                  dragOver
-                    ? "border-[var(--accent)] bg-[var(--surface-alt)]"
-                    : "border-[var(--border)] bg-[var(--surface)]"
-                }`}
-              >
-                <p>
-                  把檔案拖放到這裡上傳，或使用下面的按鈕選擇檔案。
-                  {view === "files" && !search
-                    ? `檔案會存入「${currentFolderName}」。`
-                    : "檔案會存入「我的雲端硬碟」。"}
-                  單一檔案上限 25 MB，可一次選多個。
-                </p>
-                <div className="mt-3 flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    className={btnPrimary}
-                    onClick={() => fileInputRef.current?.click()}
-                  >
-                    <Upload className="h-5 w-5" aria-hidden="true" />
-                    上傳檔案
-                  </button>
-                  <button
-                    type="button"
-                    className={btnSecondary}
-                    onClick={(e) => openDialog({ type: "createFolder" }, e.currentTarget)}
-                  >
-                    <FolderPlus className="h-5 w-5" aria-hidden="true" />
-                    新增資料夾
-                  </button>
-                </div>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  multiple
-                  aria-label="選擇要上傳的檔案"
-                  className="sr-only"
-                  onChange={onFileInput}
-                />
-              </div>
-              {uploads.length > 0 && (
-                <div className="mt-3">
-                  <h3 className="font-semibold">上傳進度</h3>
-                  <ul className="mt-1 space-y-1">
-                    {uploads.map((u, i) => (
-                      <li key={`${u.name}-${i}`}>
-                        {u.name}：
-                        {u.state === "uploading"
-                          ? "上傳中"
-                          : u.state === "done"
-                            ? "上傳完成"
-                            : `上傳失敗。${u.note ?? ""}`}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-            </section>
-          )}
-
-          {view === "files" && !search && data && data.breadcrumb.length > 1 && (
-            <nav aria-label="麵包屑" className="mt-8">
-              <ol className="flex flex-wrap items-center gap-1">
-                {data.breadcrumb.map((crumb, i) => {
-                  const isLast = i === data.breadcrumb.length - 1;
-                  return (
-                    <li key={`${crumb.id ?? "root"}-${i}`} className="flex items-center gap-1">
-                      {i > 0 && <span aria-hidden="true">/</span>}
-                      {isLast ? (
-                        <span aria-current="page" className="px-2 py-2 font-semibold">
-                          {crumb.name}
-                        </span>
-                      ) : (
-                        <button
-                          type="button"
-                          className="min-h-11 rounded-[var(--radius)] px-2 py-2 font-medium text-[var(--accent)] underline"
-                          onClick={() => openFolder(crumb.id)}
-                        >
-                          {crumb.name}
-                        </button>
-                      )}
-                    </li>
-                  );
-                })}
-              </ol>
-            </nav>
-          )}
-
-          <section aria-labelledby="list-heading" className="mt-8">
-            <div className="flex flex-wrap items-end justify-between gap-3">
-              <h2 id="list-heading" className="text-lg font-semibold">
-                {search
-                  ? `搜尋結果：${data?.items.length ?? 0} 個項目`
-                  : view === "trash"
-                    ? `垃圾桶中的項目：${data?.items.length ?? 0} 個`
-                    : view === "recent"
-                      ? `最近更新的檔案：${data?.items.length ?? 0} 個`
-                      : `「${currentFolderName}」中的項目：${data?.items.length ?? 0} 個`}
-              </h2>
-              {view === "files" && (
-                <div>
-                  <label htmlFor="sort-select" className="mb-1 block font-medium">
-                    排序方式
-                  </label>
-                  <select
-                    id="sort-select"
-                    value={sort}
-                    onChange={(e) => setSort(e.target.value as Sort)}
-                    className={inputCls}
-                  >
-                    <option value="name">名稱</option>
-                    <option value="date">修改日期（新到舊）</option>
-                    <option value="size">大小（大到小）</option>
-                  </select>
-                </div>
-              )}
-              {view === "trash" && data && data.items.length > 0 && (
-                <button
-                  type="button"
-                  className={btnSecondary}
-                  onClick={(e) => openDialog({ type: "confirmEmptyTrash" }, e.currentTarget)}
-                >
-                  <Trash2 className="h-5 w-5" aria-hidden="true" />
-                  清空垃圾桶
-                </button>
-              )}
-            </div>
-
-            {drive.isPending ? (
-              <p className="mt-4">載入中，請稍候。</p>
-            ) : !data || data.items.length === 0 ? (
-              <p className="mt-4 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-4 py-6">
-                {search
-                  ? `找不到名稱包含「${search}」的檔案或資料夾。請換個關鍵字，或清除搜尋查看全部檔案。`
-                  : view === "trash"
-                    ? "垃圾桶是空的。刪除的檔案會先移到這裡，還原或永久刪除前都會保留。"
-                    : view === "recent"
-                      ? "還沒有任何檔案。使用上面的「上傳檔案」按鈕加入第一個檔案。"
-                      : "這個資料夾是空的。使用上面的「上傳檔案」或「新增資料夾」開始整理。"}
-              </p>
-            ) : (
-              <ul className="mt-4 divide-y divide-[var(--border)] rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)]">
-                {data.items.map((item) => (
-                  <li key={item.id} className="px-4 py-3">
-                    <div className="flex items-start gap-3">
-                      <ItemIcon item={item} />
-                      <div className="min-w-0 flex-1">
-                        {item.kind === "folder" && view !== "trash" ? (
-                          <button
-                            type="button"
-                            onClick={() => openFolder(item.id)}
-                            aria-label={`開啟資料夾「${item.name}」，內含 ${item.childCount} 個項目`}
-                            className="min-h-11 text-left text-base font-semibold break-words text-[var(--accent)] underline"
-                          >
-                            {item.name}
-                          </button>
-                        ) : (
-                          <p className="py-2 font-semibold break-words">{item.name}</p>
-                        )}
-                        <p className="text-sm text-[var(--dim)]">
-                          {kindLabel(item)}
-                          {item.kind === "folder"
-                            ? `，內含 ${item.childCount} 個項目`
-                            : `，${formatBytes(item.sizeBytes)}`}
-                          ，修改於 {formatDate(item.updatedAt)}
-                          {view === "trash" && item.trashedAt
-                            ? `，刪除於 ${formatDate(item.trashedAt)}`
-                            : ""}
-                        </p>
-                        {(search || view === "recent") && (
-                          <p className="text-sm text-[var(--dim)]">位置：{item.path}</p>
-                        )}
-                        <div className="mt-2 flex flex-wrap gap-2">
-                          {view === "trash" ? (
-                            <>
-                              <button
-                                type="button"
-                                className={btnSmall}
-                                disabled={restoreMutation.isPending}
-                                onClick={() => restoreMutation.mutate(item)}
-                                aria-label={`還原「${item.name}」`}
-                              >
-                                還原
-                              </button>
-                              <button
-                                type="button"
-                                className={btnSmall}
-                                onClick={(e) =>
-                                  openDialog({ type: "confirmDelete", item }, e.currentTarget)
-                                }
-                                aria-label={`永久刪除「${item.name}」`}
-                              >
-                                永久刪除
-                              </button>
-                            </>
-                          ) : (
-                            <>
-                              {item.kind === "file" && (
-                                <>
-                                  <button
-                                    type="button"
-                                    className={btnSmall}
-                                    onClick={(e) =>
-                                      openDialog({ type: "preview", item }, e.currentTarget)
-                                    }
-                                    aria-label={`預覽「${item.name}」`}
-                                  >
-                                    預覽
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className={btnSmall}
-                                    onClick={(e) =>
-                                      openDialog({ type: "download", item }, e.currentTarget)
-                                    }
-                                    aria-label={`下載「${item.name}」，${formatBytes(item.sizeBytes)}`}
-                                  >
-                                    下載
-                                  </button>
-                                </>
-                              )}
-                              <button
-                                type="button"
-                                className={btnSmall}
-                                onClick={(e) =>
-                                  openDialog({ type: "rename", item }, e.currentTarget)
-                                }
-                                aria-label={`重新命名「${item.name}」`}
-                              >
-                                重新命名
-                              </button>
-                              <button
-                                type="button"
-                                className={btnSmall}
-                                onClick={(e) =>
-                                  openDialog({ type: "move", item }, e.currentTarget)
-                                }
-                                aria-label={`移動「${item.name}」到其他資料夾`}
-                              >
-                                移動
-                              </button>
-                              <button
-                                type="button"
-                                className={btnSmall}
-                                onClick={(e) =>
-                                  openDialog({ type: "confirmTrash", item }, e.currentTarget)
-                                }
-                                aria-label={`把「${item.name}」移到垃圾桶`}
-                              >
-                                移到垃圾桶
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
-        </main>
-      </div>
-
-      {dialog && data && (
-        <DriveDialog
-          dialog={dialog}
-          folders={data.folders}
-          currentFolderId={view === "files" && !search ? folderId : null}
-          currentFolderName={currentFolderName}
-          onClose={closeDialog}
-          announce={announce}
-          invalidate={invalidate}
+      <main id="main" className="mx-auto w-full max-w-4xl px-4 pt-safe pb-40">
+        <h1 className="pt-6 text-2xl font-bold">加密檔案分享</h1>
+        <p className="mt-4">
+          免登入上傳檔案，產生分享連結給收件者下載。檔案在你的瀏覽器裡先加密才上傳，
+          伺服器只存密文，看不到檔名和內容；解密金鑰只放在分享連結裡，不會送到伺服器。
+          你也看不到其他人的檔案。
+        </p>
+        <UsageSection />
+        <GuestUpload
+          onCreated={() => void queryClient.invalidateQueries({ queryKey: ["usage"] })}
         />
-      )}
+        <SourceCodeFooter />
+      </main>
     </div>
   );
 }
 
-function DriveDialog({
-  dialog,
-  folders,
-  currentFolderId,
-  currentFolderName,
-  onClose,
-  announce,
-  invalidate,
-}: {
-  dialog: NonNullable<DialogState>;
-  folders: Drive["folders"];
-  currentFolderId: number | null;
-  currentFolderName: string;
-  onClose: () => void;
-  announce: (msg: string) => void;
-  invalidate: () => void;
-}) {
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  const [name, setName] = useState(
-    dialog.type === "rename" ? dialog.item.name : "",
-  );
-  const [nameError, setNameError] = useState("");
-  const [moveTarget, setMoveTarget] = useState<string>(
-    dialog.type === "move"
-      ? dialog.item.parentId == null
-        ? "root"
-        : String(dialog.item.parentId)
-      : "root",
-  );
-  const [dialogError, setDialogError] = useState("");
-  const [textPreview, setTextPreview] = useState<string | null>(null);
-  const [textError, setTextError] = useState("");
-  const [showDownload, setShowDownload] = useState(false);
-
-  useEffect(() => {
-    const el = dialogRef.current;
-    if (el && !el.open) el.showModal();
-  }, []);
-
-  const previewItem = dialog.type === "preview" ? dialog.item : null;
-  useEffect(() => {
-    if (!previewItem?.downloadUrl) return;
-    const mime = previewItem.mimeType ?? "";
-    if (!mime.startsWith("text/") && mime !== "application/json") return;
-    let cancelled = false;
-    fetch(previewItem.downloadUrl)
-      .then(async (res) => {
-        if (!res.ok) throw new Error("fetch failed");
-        const text = await res.text();
-        if (!cancelled) setTextPreview(text.slice(0, 200_000));
-      })
-      .catch(() => {
-        if (!cancelled) setTextError("文字內容載入失敗，請改用下載開啟這個檔案。");
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [previewItem]);
-
-  const close = () => dialogRef.current?.close();
-  const focusListHeading = () => {
-    const heading = document.getElementById("list-heading");
-    heading?.setAttribute("tabindex", "-1");
-    heading?.focus();
-  };
-  const errText = (e: unknown, fallback: string) =>
-    e instanceof Error && e.message ? e.message : fallback;
-
-  const createFolder = useMutation({
-    mutationFn: () => api.createFolder({ parentId: currentFolderId, name: name.trim() }),
-    onSuccess: (result) => {
-      close();
-      announce(`已在「${currentFolderName}」建立資料夾「${result.name}」。`);
-    },
-    onError: (e) => setDialogError(errText(e, "建立資料夾失敗，請再試一次。")),
-    onSettled: invalidate,
+// Space usage, kept on the guest page so visitors can see the current
+// state. Two different scopes, labelled separately and never mixed:
+// the guest share pool (this service's quota) and the whole host disk
+// (real figures measured by the scheduled job, with the report time).
+function UsageSection() {
+  const usage = useQuery({
+    queryKey: ["usage"],
+    queryFn: () => api.getUsage({}),
   });
-  const rename = useMutation({
-    mutationFn: () =>
-      dialog.type === "rename"
-        ? api.renameItem({ id: dialog.item.id, name: name.trim() })
-        : Promise.reject(new Error("狀態錯誤")),
-    onSuccess: (result) => {
-      close();
-      announce(`已重新命名為「${result.name}」。`);
-    },
-    onError: (e) => setDialogError(errText(e, "重新命名失敗，請再試一次。")),
-    onSettled: invalidate,
-  });
-  const move = useMutation({
-    mutationFn: () =>
-      dialog.type === "move"
-        ? api.moveItem({
-            id: dialog.item.id,
-            newParentId: moveTarget === "root" ? null : Number(moveTarget),
-          })
-        : Promise.reject(new Error("狀態錯誤")),
-    onSuccess: (result) => {
-      const target = folders.find(
-        (f) => (f.id == null ? "root" : String(f.id)) === moveTarget,
-      );
-      close();
-      announce(`已把「${result.name}」移到「${target?.path ?? "我的雲端硬碟"}」。`);
-    },
-    onError: (e) => setDialogError(errText(e, "移動失敗，請再試一次。")),
-    onSettled: invalidate,
-  });
-  const trash = useMutation({
-    mutationFn: () =>
-      dialog.type === "confirmTrash"
-        ? api.trashItem({ id: dialog.item.id })
-        : Promise.reject(new Error("狀態錯誤")),
-    onSuccess: (result) => {
-      close();
-      announce(
-        result.affected > 1
-          ? `已把「${result.name}」和裡面的 ${result.affected - 1} 個項目移到垃圾桶。`
-          : `已把「${result.name}」移到垃圾桶。`,
-      );
-      requestAnimationFrame(focusListHeading);
-    },
-    onError: (e) => setDialogError(errText(e, "移到垃圾桶失敗，請再試一次。")),
-    onSettled: invalidate,
-  });
-  const deleteForever = useMutation({
-    mutationFn: () =>
-      dialog.type === "confirmDelete"
-        ? api.deleteForever({ id: dialog.item.id })
-        : Promise.reject(new Error("狀態錯誤")),
-    onSuccess: (result) => {
-      close();
-      announce(`已永久刪除「${result.name}」，無法復原。`);
-      requestAnimationFrame(focusListHeading);
-    },
-    onError: (e) => setDialogError(errText(e, "永久刪除失敗，請再試一次。")),
-    onSettled: invalidate,
-  });
-  const emptyTrash = useMutation({
-    mutationFn: () => api.emptyTrash({}),
-    onSuccess: (result) => {
-      close();
-      announce(
-        `垃圾桶已清空，永久刪除了 ${result.deleted} 個項目，釋放 ${formatBytes(result.freedBytes)}。`,
-      );
-      requestAnimationFrame(focusListHeading);
-    },
-    onError: (e) => setDialogError(errText(e, "清空垃圾桶失敗，請再試一次。")),
-    onSettled: invalidate,
-  });
-
-  const busy =
-    createFolder.isPending ||
-    rename.isPending ||
-    move.isPending ||
-    trash.isPending ||
-    deleteForever.isPending ||
-    emptyTrash.isPending;
-
-  const submitName = (e: FormEvent) => {
-    e.preventDefault();
-    if (!name.trim()) {
-      setNameError("請輸入名稱，不能空白。");
-      return;
-    }
-    setNameError("");
-    setDialogError("");
-    if (dialog.type === "createFolder") createFolder.mutate();
-    else if (dialog.type === "rename") rename.mutate();
-  };
-
-  let title = "";
-  let body: ReactNode = null;
-
-  if (dialog.type === "createFolder" || dialog.type === "rename") {
-    title =
-      dialog.type === "createFolder"
-        ? `在「${currentFolderName}」新增資料夾`
-        : `重新命名「${dialog.item.name}」`;
-    body = (
-      <form onSubmit={submitName} noValidate>
-        <label htmlFor="dialog-name" className="mb-1 block font-medium">
-          {dialog.type === "createFolder" ? "資料夾名稱" : "新名稱"}
-        </label>
-        <input
-          id="dialog-name"
-          {...FIELDS.createFolder.name}
-          type="text"
-          value={name}
-          autoFocus
-          aria-invalid={nameError ? true : undefined}
-          aria-describedby={nameError ? "dialog-name-error" : undefined}
-          onChange={(e) => setName(e.target.value)}
-          className={inputCls}
-        />
-        {nameError && (
-          <p id="dialog-name-error" role="alert" className="mt-1 font-medium text-[var(--danger)]">
-            {nameError}
-          </p>
-        )}
-        <DialogButtons
-          submitLabel={dialog.type === "createFolder" ? "建立資料夾" : "儲存新名稱"}
-          busy={busy}
-          onCancel={close}
-        />
-      </form>
-    );
-  } else if (dialog.type === "move") {
-    title = `移動「${dialog.item.name}」`;
-    body = (
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          setDialogError("");
-          move.mutate();
-        }}
-      >
-        <label htmlFor="dialog-move-target" className="mb-1 block font-medium">
-          目的地資料夾
-        </label>
-        <select
-          id="dialog-move-target"
-          value={moveTarget}
-          autoFocus
-          onChange={(e) => setMoveTarget(e.target.value)}
-          className={inputCls}
-        >
-          {folders
-            .filter((f) => f.id !== dialog.item.id)
-            .map((f) => (
-              <option key={f.id ?? "root"} value={f.id == null ? "root" : String(f.id)}>
-                {f.path}
-              </option>
-            ))}
-        </select>
-        <DialogButtons submitLabel="移動到這裡" busy={busy} onCancel={close} />
-      </form>
-    );
-  } else if (
-    dialog.type === "confirmTrash" ||
-    dialog.type === "confirmDelete" ||
-    dialog.type === "confirmEmptyTrash"
-  ) {
-    const isTrash = dialog.type === "confirmTrash";
-    title =
-      dialog.type === "confirmEmptyTrash"
-        ? "清空垃圾桶"
-        : isTrash
-          ? `把「${dialog.item.name}」移到垃圾桶`
-          : `永久刪除「${dialog.item.name}」`;
-    body = (
-      <div>
-        <p>
-          {dialog.type === "confirmEmptyTrash"
-            ? "垃圾桶裡的所有檔案和資料夾都會被永久刪除，釋放的空間無法復原。確定要清空嗎？"
-            : isTrash
-              ? dialog.item.kind === "folder"
-                ? `「${dialog.item.name}」和裡面的所有項目都會移到垃圾桶，之後可以還原。確定嗎？`
-                : `「${dialog.item.name}」會移到垃圾桶，之後可以還原。確定嗎？`
-              : `「${dialog.item.name}」會被永久刪除，無法復原。確定嗎？`}
-        </p>
-        <div className="mt-5 flex flex-wrap gap-2">
-          <button type="button" autoFocus className={btnSecondary} onClick={close} disabled={busy}>
-            取消
-          </button>
-          <button
-            type="button"
-            className={`${btnBase} bg-[var(--danger)] text-[var(--on-danger)] disabled:opacity-60`}
-            disabled={busy}
-            onClick={() => {
-              setDialogError("");
-              if (dialog.type === "confirmTrash") trash.mutate();
-              else if (dialog.type === "confirmDelete") deleteForever.mutate();
-              else emptyTrash.mutate();
-            }}
-          >
-            {busy
-              ? "處理中，請稍候"
-              : dialog.type === "confirmEmptyTrash"
-                ? "確定清空垃圾桶"
-                : isTrash
-                  ? "確定移到垃圾桶"
-                  : "確定永久刪除"}
-          </button>
-        </div>
-      </div>
-    );
-  } else if (dialog.type === "preview") {
-    const item = dialog.item;
-    const mime = item.mimeType ?? "";
-    title = `預覽「${item.name}」`;
-    body = (
-      <div>
-        <p className="text-sm text-[var(--dim)]">
-          {kindLabel(item)}，{formatBytes(item.sizeBytes)}，修改於 {formatDate(item.updatedAt)}，
-          位置：{item.path}
-        </p>
-        <div className="mt-4">
-          {!item.downloadUrl ? (
-            <p role="alert">這個檔案的內容目前無法取得，請稍後再試，或使用同步檢查確認狀態。</p>
-          ) : mime.startsWith("image/") ? (
-            <img
-              src={item.downloadUrl}
-              alt={`圖片檔案「${item.name}」的預覽`}
-              className="max-h-[60vh] w-full object-contain"
-            />
-          ) : mime === "application/pdf" ? (
-            <PdfViewer
-              src={item.downloadUrl}
-              ariaLabel={`PDF 檔案「${item.name}」`}
-              labels={{
-                loading: "PDF 載入中，請稍候。",
-                loadError: "PDF 載入失敗，請改用下載開啟。",
-                pageError: "這一頁顯示失敗，請換頁或改用下載開啟。",
-                previousPage: "上一頁",
-                nextPage: "下一頁",
-                pageIndicator: (page, total) => `第 ${page} 頁，共 ${total} 頁`,
-                navigationAriaLabel: "PDF 頁面導覽",
-                pageAriaLabel: (page, total) => `PDF 第 ${page} 頁，共 ${total} 頁`,
-              }}
-              className="max-h-[65vh] overflow-auto"
-            />
-          ) : mime.startsWith("audio/") ? (
-            <audio controls src={item.downloadUrl} aria-label={`播放音訊「${item.name}」`} className="w-full" />
-          ) : mime.startsWith("video/") ? (
-            <video controls src={item.downloadUrl} aria-label={`播放影片「${item.name}」`} className="max-h-[60vh] w-full" />
-          ) : mime.startsWith("text/") || mime === "application/json" ? (
-            textError ? (
-              <p role="alert">{textError}</p>
-            ) : textPreview === null ? (
-              <p>文字內容載入中，請稍候。</p>
-            ) : (
-              <pre className="max-h-[55vh] overflow-auto rounded-[var(--radius)] border border-[var(--border)] bg-[var(--bg)] p-3 whitespace-pre-wrap break-words">
-                {textPreview}
-              </pre>
-            )
-          ) : (
-            <p>這種檔案格式無法直接預覽，請下載後用其他程式開啟。</p>
-          )}
-        </div>
-        {showDownload ? (
-          <div>
-            <DownloadPrep item={item} announce={announce} />
-            <div className="mt-5">
-              <button type="button" className={btnSecondary} onClick={close}>
-                關閉預覽
-              </button>
-            </div>
-          </div>
-        ) : (
-          <div className="mt-5 flex flex-wrap gap-2">
-            <button
-              type="button"
-              className={btnPrimary}
-              onClick={() => setShowDownload(true)}
-              aria-label={`下載「${item.name}」，${formatBytes(item.sizeBytes)}`}
-            >
-              下載這個檔案
-            </button>
-            <button type="button" autoFocus className={btnSecondary} onClick={close}>
-              關閉預覽
-            </button>
-          </div>
-        )}
-      </div>
-    );
-  } else if (dialog.type === "download") {
-    title = `下載「${dialog.item.name}」`;
-    body = (
-      <div>
-        <DownloadPrep item={dialog.item} announce={announce} />
-        <div className="mt-5">
-          <button type="button" className={btnSecondary} onClick={close}>
-            取消下載
-          </button>
-        </div>
-      </div>
-    );
-  }
-
+  const data = usage.data;
+  const usedPercent =
+    data && data.guestQuotaBytes > 0
+      ? (data.guestUsedBytes / data.guestQuotaBytes) * 100
+      : 0;
+  const usedPercentText =
+    usedPercent > 0 && usedPercent < 0.1
+      ? "不到 0.1%"
+      : `${usedPercent.toFixed(1)}%`;
   return (
-    <dialog
-      ref={dialogRef}
-      aria-labelledby="dialog-title"
-      onClose={onClose}
-      className="w-[min(92vw,38rem)] rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-5 text-[var(--text)]"
-    >
-      <h2 id="dialog-title" className="text-xl font-bold break-words">
-        {title}
+    <section aria-labelledby="usage-heading" className="mt-6">
+      <h2 id="usage-heading" className="text-lg font-semibold">
+        空間用量
       </h2>
-      {dialogError && (
-        <p
-          role="alert"
-          className="mt-3 rounded-[var(--radius)] border border-[var(--danger)] bg-[var(--danger-surface)] px-3 py-2"
-        >
-          {dialogError}
-        </p>
-      )}
-      <div className="mt-4">{body}</div>
-    </dialog>
-  );
-}
-
-function DialogButtons({
-  submitLabel,
-  busy,
-  onCancel,
-}: {
-  submitLabel: string;
-  busy: boolean;
-  onCancel: () => void;
-}) {
-  return (
-    <div className="mt-5 flex flex-wrap gap-2">
-      <button type="submit" className={btnPrimary} disabled={busy}>
-        {busy ? "處理中，請稍候" : submitLabel}
-      </button>
-      <button type="button" className={btnSecondary} onClick={onCancel} disabled={busy}>
-        取消
-      </button>
-    </div>
-  );
-}
-
-/**
- * Download preparation: fetch the bytes first and show progress, then let
- * the user click the real download button themselves. Never auto-click a
- * hidden link: the Muse in-app webview silently blocks that, which looks
- * like nothing happened.
- */
-function DownloadPrep({
-  item,
-  announce,
-}: {
-  item: DriveItem;
-  announce: (msg: string) => void;
-}) {
-  const [state, setState] = useState<"preparing" | "ready" | "failed">("preparing");
-  const [objectUrl, setObjectUrl] = useState<string | null>(null);
-  const [file, setFile] = useState<File | null>(null);
-  const [shareNote, setShareNote] = useState("");
-
-  useEffect(() => {
-    let cancelled = false;
-    let createdUrl: string | null = null;
-    if (!item.downloadUrl) {
-      setState("failed");
-      return;
-    }
-    fetch(item.downloadUrl)
-      .then(async (res) => {
-        if (!res.ok) throw new Error("fetch failed");
-        const blob = await res.blob();
-        if (cancelled) return;
-        createdUrl = URL.createObjectURL(blob);
-        setObjectUrl(createdUrl);
-        setFile(
-          new File([blob], item.name, {
-            type: item.mimeType ?? blob.type ?? "application/octet-stream",
-          }),
-        );
-        setState("ready");
-        announce(`「${item.name}」已準備好，請點「下載檔案」按鈕。`);
-      })
-      .catch(() => {
-        if (!cancelled) setState("failed");
-      });
-    return () => {
-      cancelled = true;
-      if (createdUrl) URL.revokeObjectURL(createdUrl);
-    };
-    // item identity is stable for the lifetime of the dialog.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [item.id]);
-
-  const canShareFile =
-    file !== null &&
-    typeof navigator !== "undefined" &&
-    "canShare" in navigator &&
-    navigator.canShare({ files: [file] });
-
-  const saveToDevice = async () => {
-    if (!file) return;
-    try {
-      await navigator.share({ files: [file], title: item.name });
-      setShareNote("已開啟系統儲存面板，請選擇儲存位置。");
-    } catch (e) {
-      if (e instanceof Error && e.name === "AbortError") {
-        setShareNote("已取消儲存。也可以改用「下載檔案」按鈕。");
-      } else {
-        setShareNote("系統儲存面板開啟失敗，請改用「下載檔案」按鈕。");
-      }
-    }
-  };
-
-  if (state === "preparing") {
-    return (
-      <div className="mt-4">
-        <p role="status">正在準備「{item.name}」（{formatBytes(item.sizeBytes)}），請稍候。</p>
-        <div
-          role="progressbar"
-          aria-label={`準備下載「${item.name}」`}
-          aria-valuetext="準備中"
-          className="mt-2 h-4 w-full overflow-hidden rounded-full border border-[var(--border)] bg-[var(--surface)]"
-        >
-          <div className="h-full w-1/2 animate-pulse bg-[var(--accent)]" />
-        </div>
-      </div>
-    );
-  }
-  if (state === "failed" || !objectUrl) {
-    return (
-      <div className="mt-4">
-        <p role="alert">
-          「{item.name}」準備失敗，可能是連線問題。你可以關閉後再試一次
-          {item.downloadUrl ? "，或直接點下面的連結開啟檔案" : ""}。
-        </p>
-        {item.downloadUrl && (
-          <a
-            href={item.downloadUrl}
-            download={item.name}
-            className={`${btnPrimary} mt-3`}
-            aria-label={`直接下載「${item.name}」`}
-          >
-            直接下載檔案
-          </a>
-        )}
-      </div>
-    );
-  }
-  return (
-    <div className="mt-4">
-      <p role="status">
-        「{item.name}」（{formatBytes(item.sizeBytes)}）已準備好。請親手點下面的按鈕下載。
-      </p>
-      <div className="mt-3 flex flex-wrap gap-2">
-        <a
-          href={objectUrl}
-          download={item.name}
-          autoFocus
-          className={btnPrimary}
-          aria-label={`下載檔案「${item.name}」`}
-        >
-          下載檔案
-        </a>
-        {canShareFile && (
+      {usage.isPending ? (
+        <p className="mt-2">用量載入中，請稍候。</p>
+      ) : usage.isError || !data ? (
+        <div className="mt-2">
+          <p role="alert">用量載入失敗，請檢查連線後再試。</p>
           <button
             type="button"
-            className={btnSecondary}
-            onClick={() => void saveToDevice()}
-            aria-label={`儲存「${item.name}」到裝置`}
+            className={`${btnSecondary} mt-2`}
+            onClick={() => void usage.refetch()}
           >
-            儲存到裝置
+            重新載入用量
           </button>
-        )}
-      </div>
-      {shareNote && (
-        <p role="status" className="mt-2">
-          {shareNote}
-        </p>
+        </div>
+      ) : (
+        <div className="mt-2 space-y-2">
+          <div
+            role="progressbar"
+            aria-label="分享空間使用量"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(usedPercent)}
+            aria-valuetext={`分享空間已使用 ${formatBytes(data.guestUsedBytes)}，總量 ${formatBytes(data.guestQuotaBytes)}，使用率 ${usedPercentText}，剩餘 ${formatBytes(data.guestRemainingBytes)}`}
+            className="h-4 w-full overflow-hidden rounded-full border border-[var(--border)] bg-[var(--surface)]"
+          >
+            <div
+              className="h-full bg-[var(--accent)]"
+              style={{ width: `${Math.min(100, usedPercent)}%` }}
+            />
+          </div>
+          <p>
+            分享空間（本服務的訪客配額）：總量 {formatBytes(data.guestQuotaBytes)}，
+            已使用 {formatBytes(data.guestUsedBytes)}（{usedPercentText}），
+            剩餘 {formatBytes(data.guestRemainingBytes)}。
+            目前有 {data.activeShareCount} 個有效分享，單一檔案上限{" "}
+            {formatBytes(data.maxFileBytes)}，檔案到期或下載次數用完自動刪除。
+          </p>
+          {data.disk.totalBytes != null &&
+          data.disk.usedBytes != null &&
+          data.disk.freeBytes != null ? (
+            <p>
+              主機磁碟（整台雲端電腦，不是分享空間）：總容量{" "}
+              {formatBytes(data.disk.totalBytes)}，已使用{" "}
+              {formatBytes(data.disk.usedBytes)}，可用{" "}
+              {formatBytes(data.disk.freeBytes)}
+              {data.disk.reportedAt
+                ? `（${formatDate(data.disk.reportedAt)} 實際查詢）`
+                : ""}
+              。
+            </p>
+          ) : (
+            <p>
+              主機磁碟（整台雲端電腦，不是分享空間）：容量尚未取得，
+              下一次定期查詢後會顯示實際總容量、已使用與可用空間。
+            </p>
+          )}
+        </div>
       )}
-    </div>
+    </section>
   );
 }
-
 
 function SourceCodeFooter() {
   return (
@@ -1658,7 +362,7 @@ function PasswordField({
   );
 }
 
-function GuestUpload() {
+function GuestUpload({ onCreated }: { onCreated?: () => void }) {
   const [file, setFile] = useState<File | null>(null);
   const [expiresDays, setExpiresDays] = useState<1 | 7 | 30>(7);
   const [maxDownloads, setMaxDownloads] = useState<1 | 5 | 10>(5);
@@ -1699,6 +403,7 @@ function GuestUpload() {
         `連結有效至 ${formatDate(result.expiresAt)}，最多下載 ${result.maxDownloads} 次，到期或次數用完自動刪除。`,
       );
       setState("done");
+      onCreated?.();
       setStatus(
         password
           ? "分享連結已產生。請把連結和密碼分開傳給收件者，密碼不要和連結放在同一則訊息。"
