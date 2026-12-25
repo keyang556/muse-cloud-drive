@@ -48,7 +48,7 @@ jobs:
 
       - name: Syntax-check TypeScript sources
         run: |
-          npx --yes typescript@5.6.3 --version
+          
           # Transpile-only check: full typecheck needs the Muse SDK types.
           for f in client/src/App.tsx client/src/api.ts client/src/main.tsx \
                    server/src/actions.ts server/src/schema.ts; do
